@@ -3,7 +3,7 @@ import { useDismiss } from "./ModeSelect.jsx";
 
 // Canned replies — picking one fills the reply box; its ➤ sends it as is.
 export const QUICK_REPLIES = [
-  "verify each of these and write the valid ones in the form of a draft pr comments with steps to replicate",
+  "verify each of these and write the valid ones in the form of a draft pr comments with steps to replicate. For each one, start by restating the original finding (file:line and a one-line summary) so it stands on its own",
   "commit and push",
   "commit, push, create a draft pr",
   "write me a test plan",
