@@ -143,7 +143,18 @@ function collectItems(lines, startRe, isStart = (l) => startRe.test(l)) {
 export function findingItems(text) {
   // The model's own declared findings win — structured, and no guesswork.
   const declared = findingBlockItems(text);
-  if (declared.length) return declared;
+  if (declared.length) {
+    // The model tends to re-summarise each finding in `detail` rather than repeat
+    // it, so the card reads differently from the review above it. When the prose
+    // splits into the same number of findings, show the prose's own write-up.
+    const prose = proseFindingItems(stripCanopyBlocks(text));
+    if (prose.length !== declared.length) return declared;
+    return declared.map((d, i) => ({ ...d, body: prose[i].body }));
+  }
+  return proseFindingItems(text);
+}
+
+function proseFindingItems(text) {
   const lines = (text || "").split(/\r?\n/);
   const explicit = collectItems(lines, FINDING_HEADING);
   if (explicit.length) return explicit;

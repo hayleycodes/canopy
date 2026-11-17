@@ -387,3 +387,28 @@ test("nested numbered steps inside a heading finding don't become findings", () 
   assert.equal(items[0].headline, "Row reads back wrong");
   assert.match(items[1].body, /3\. It's rejected/);
 });
+
+test("declared findings show the prose write-up, not the block's re-summarised detail", () => {
+  const reply = `Verified 2 of 3.
+
+### 1. Missing null check
+
+\`src/a.js:4\`
+
+Full draft comment one.
+
+### 2. Identical flag mock
+
+\`src/b.js:17\`
+
+Full draft comment two.
+
+\`\`\`canopy:findings
+[{"title":"Null check","file":"src/a.js:4","detail":"short one"},{"title":"Flag mock","file":"src/b.js:17","detail":"short two"}]
+\`\`\``;
+  const items = findingItems(reply);
+  assert.deepEqual(items.map((i) => i.headline), ["Null check", "Flag mock"]);
+  assert.match(items[0].body, /Full draft comment one/);
+  assert.match(items[1].body, /Full draft comment two/);
+  assert.doesNotMatch(items[1].body, /canopy:findings/);
+});
