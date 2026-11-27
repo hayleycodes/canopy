@@ -3,12 +3,13 @@ import { useDismiss } from "./ModeSelect.jsx";
 
 // Canned replies — picking one fills the reply box; its ➤ sends it as is.
 export const QUICK_REPLIES = [
-  "verify each of these and write the valid ones in the form of a draft pr comments with steps to replicate. For each one, start by restating the original finding (file:line and a one-line summary) so it stands on its own",
-  "commit and push",
-  "commit, push, create a draft pr",
-  "write me a test plan",
-  "explain this like I am a junior engineer",
-  "Look at my PRs and linear cards. what is the state of things?",
+  "Verify each of these and write the valid ones in the form of draft PR comments with steps to replicate. For each one, start by restating the original finding (file:line and a one-line summary) so it stands on its own",
+  "Check for lint and type errors",
+  "Commit and push",
+  "Commit, push, and create a draft PR",
+  "Write me a test plan",
+  "Explain this like I'm a junior engineer",
+  "Look at my PRs and Linear cards. What is the state of things?",
 ];
 
 export default function QuickReplies({ onPick, onSend }) {
