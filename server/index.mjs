@@ -281,6 +281,16 @@ async function handleStream(req, res, url) {
     // suppress the disk copy while its pending is still live. Sent once, on the
     // first event carrying it (the `system`/`init` event).
     let sentSession = false;
+    // The result event's `usage` is CUMULATIVE across every API request the turn
+    // made, so its cache-read figure sums the whole history over and over and the
+    // card reads "10601k ctx" on a long tool-using turn. The window is however
+    // full the LAST response saw it, so keep that response's usage and ignore the
+    // total (store.tokensForTail does the same on the disk path, which is why a
+    // reloaded twin of the same node read sanely).
+    // (`output_tokens`, by contrast, SHOULD cover the whole turn — that's what the
+    // disk path sums — so carry the running total onto the last response's usage.)
+    let lastUsage = null;
+    let outputTotal = 0;
     const pushText = (t) => {
       const last = segments[segments.length - 1];
       if (last && last.type === "text") last.text += t;
@@ -303,6 +313,10 @@ async function handleStream(req, res, url) {
           sentSession = true;
           sessionId = evt.session_id;
           send("session", { sessionId: evt.session_id });
+        }
+        if (evt.type === "assistant" && evt.message?.usage) {
+          outputTotal += evt.message.usage.output_tokens || 0;
+          lastUsage = { ...evt.message.usage, output_tokens: outputTotal };
         }
         const inner = evt.type === "stream_event" ? evt.event : evt;
         if (
@@ -336,7 +350,7 @@ async function handleStream(req, res, url) {
       result: streamed || final.result || "",
       finalResult: finalBlock || final.result || "",
       segments: hadQuestions ? segments : undefined,
-      usage: final.usage,
+      usage: lastUsage,
     });
     // Persist the true fork link so the tree survives compaction, which would
     // otherwise erase the uuid prefix store.mjs uses to reconstruct lineage.
@@ -360,6 +374,7 @@ async function handleStream(req, res, url) {
         result: streamed,
         finalResult: finalBlock || streamed,
         segments: hadQuestions ? segments : undefined,
+        usage: lastUsage,
       });
       if (parentId) recordLink(workspace, sessionId, parentId);
       send("node", node);
