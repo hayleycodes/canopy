@@ -107,3 +107,27 @@ export function collapseChains(nodes, collapsed, keep = new Set()) {
   }
   return { nodes: [...out, ...chains], anchors };
 }
+
+// The fold a compact node wants: hide `id` and every turn above it, since the
+// summary it produced now stands for all of them. collapseChains only ever folds
+// DOWNWARD from an anchor, so express it that way — anchor on the branch's first
+// real turn (which can never itself fold, being a child of the summary header)
+// and hand it that chain as the run to hide.
+//
+// Returns null when there's nothing worth folding. Fork points aren't foldable,
+// so a branchy history folds only as far as its first fork — by design, the
+// canvas never hides a branch.
+export function foldAbove(nodes, id) {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const chain = [];
+  let cur = byId.get(id);
+  while (cur && !cur.kind) {
+    const parent = byId.get(cur.parentId);
+    // The first turn under the summary header is the anchor, not part of the run.
+    if (!parent || parent.kind === "summary") break;
+    chain.push(cur);
+    cur = parent;
+  }
+  if (!cur || cur.kind || chain.length < MIN_RUN) return null;
+  return { anchorId: cur.id, ids: chain.map((n) => n.id) };
+}

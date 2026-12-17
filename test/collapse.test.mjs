@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { collapseChains } from "../src/collapse.js";
+import { collapseChains, foldAbove } from "../src/collapse.js";
 
 // summary → a → b → c → d → e, with e forking into f and g.
 const tree = [
@@ -70,4 +70,69 @@ test("turns that arrive after folding stay visible", () => {
 test("a short tree has no anchors", () => {
   const short = tree.slice(0, 3); // summary → a → b
   assert.equal(collapseChains(short, new Map()).anchors.size, 0);
+});
+
+// --- foldAbove: the fold a compact node wants (its history, not its children) ---
+
+test("foldAbove hides the node and everything above it, anchored on the first turn", () => {
+  // Compact at e: a stays (it anchors), b/c/d/e fold into one card.
+  const got = foldAbove(tree, "e");
+  assert.equal(got.anchorId, "a");
+  assert.deepEqual([...got.ids].sort(), ["b", "c", "d", "e"]);
+});
+
+test("the fold lands in two stages, as the compact turn actually arrives", () => {
+  // The real shape: a linear thread whose last turn (e) is the leaf you compact.
+  const thread = [
+    { id: "summary-a", parentId: null, kind: "summary", rootId: "a" },
+    { id: "a", parentId: "summary-a" },
+    { id: "b", parentId: "a" },
+    { id: "c", parentId: "b" },
+    { id: "d", parentId: "c" },
+    { id: "e", parentId: "d" },
+  ];
+  const got = foldAbove(thread, "e");
+  assert.equal(got.anchorId, "a");
+  assert.deepEqual([...got.ids].sort(), ["b", "c", "d", "e"]);
+  const folded = new Map([[got.anchorId, new Set(got.ids)]]);
+
+  // Stage 1 — folded the instant the button is clicked. e is still a leaf, and a
+  // leaf is never foldable, so it stays on screen with b..d folded beneath a.
+  // That's what the streaming compact card hangs under while the turn runs.
+  const live = collapseChains(thread, folded);
+  assert.deepEqual(ids(live.nodes), ["a", "chain-b", "e", "summary-a"].sort());
+  assert.equal(live.nodes.find((n) => n.id === "chain-b").count, 3);
+
+  // Stage 2 — the compact node lands under e. e now has exactly one child, so it
+  // joins the run it was always meant to be in, and the compact node re-hangs on
+  // the folded card: summary → a → ⋮4 turns → Compacted.
+  const landed = collapseChains([...thread, { id: "z", parentId: "e", kind: "compact" }], folded);
+  assert.deepEqual(ids(landed.nodes), ["a", "chain-b", "summary-a", "z"].sort());
+  assert.equal(landed.nodes.find((n) => n.id === "chain-b").count, 4);
+  assert.equal(landed.nodes.find((n) => n.id === "z").parentId, "chain-b");
+});
+
+test("foldAbove declines when there's too little history to be worth folding", () => {
+  // b's only ancestor is the anchor a, so there's no run of ≥2 to hide.
+  assert.equal(foldAbove(tree, "b"), null);
+  // a is the first turn under the header — nothing above it at all.
+  assert.equal(foldAbove(tree, "a"), null);
+});
+
+test("foldAbove stops at a fork, so a branch is never hidden", () => {
+  // summary → a → b → c, where b also has a second child x.
+  const forked = [
+    { id: "summary-a", parentId: null, kind: "summary", rootId: "a" },
+    { id: "a", parentId: "summary-a" },
+    { id: "b", parentId: "a" },
+    { id: "x", parentId: "b" },
+    { id: "c", parentId: "b" },
+    { id: "d", parentId: "c" },
+  ];
+  const got = foldAbove(forked, "d");
+  // The walk still names them, but b is a fork point and so isn't foldable —
+  // collapseChains stops the run there and b stays on screen with both children.
+  const { nodes } = collapseChains(forked, new Map([[got.anchorId, new Set(got.ids)]]));
+  assert.ok(nodes.some((n) => n.id === "b"), "the fork point stays visible");
+  assert.ok(nodes.some((n) => n.id === "x"), "the other branch stays visible");
 });
