@@ -23,7 +23,7 @@ import { mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { runStream, sweepStaleConfigs } from "./engine.mjs";
 import { addNode, getNode, snapshot, reset } from "./graph.mjs";
-import { loadWorkspaceGraph, sessionExists, attachSummaries, REDIRECT_PREFIX } from "./store.mjs";
+import { loadWorkspaceGraph, sessionExists, attachSummaries, compactInfo, summaryBody, REDIRECT_PREFIX } from "./store.mjs";
 import { loadLinks, recordLink } from "./lineage.mjs";
 import { loadPins, setPin } from "./pins.mjs";
 import { loadArchived, setArchived } from "./archive.mjs";
@@ -291,6 +291,20 @@ async function handleStream(req, res, url) {
     // disk path sums — so carry the running total onto the last response's usage.)
     let lastUsage = null;
     let outputTotal = 0;
+    // A /compact turn. It streams no assistant text at all — the CLI emits a
+    // `compact_boundary` system event carrying the before/after token counts,
+    // then replays the whole summary as one synthetic (non-replay) user message.
+    // So watch for the boundary and take the very next such message as the body;
+    // without this the turn lands as an empty node. See store.mjs for the disk
+    // twin of this, which a reload reads back instead.
+    let compact = null;
+    let compactSummary = "";
+    // NB: a boundary alone doesn't make this a compaction node. Auto-compaction
+    // fires mid-turn when the window fills, and that turn then carries on and
+    // answers normally — treating it as a compaction would throw away the human's
+    // prompt and the reply. An explicit /compact is the case where the turn
+    // produces no assistant text at all, so that's what identifies it.
+    const isCompaction = () => !!compact && !streamed.trim();
     const pushText = (t) => {
       const last = segments[segments.length - 1];
       if (last && last.type === "text") last.text += t;
@@ -318,6 +332,24 @@ async function handleStream(req, res, url) {
           outputTotal += evt.message.usage.output_tokens || 0;
           lastUsage = { ...evt.message.usage, output_tokens: outputTotal };
         }
+        // Compaction runs for tens of seconds with nothing streaming, so tell the
+        // client it's working rather than leaving a silent pending card.
+        if (evt.type === "system" && evt.subtype === "status" && evt.status === "compacting") {
+          send("status", { status: "compacting" });
+        }
+        if (evt.type === "system" && evt.subtype === "compact_boundary") {
+          compact = compactInfo(evt.compact_metadata);
+          send("compact", compact);
+        }
+        // The summary lands as the first non-replay user message after the
+        // boundary. (The stream's user events carry no isCompactSummary flag —
+        // only the transcript does — so order is what identifies it.)
+        if (compact && !compactSummary && evt.type === "user" && !evt.isReplay) {
+          const c = evt.message?.content;
+          const text = typeof c === "string" ? c : Array.isArray(c) ? c.filter((b) => b.type === "text").map((b) => b.text).join("") : "";
+          // Strip the CLI's model-facing framing — see summaryBody.
+          if (text.trim()) compactSummary = summaryBody(text);
+        }
         const inner = evt.type === "stream_event" ? evt.event : evt;
         if (
           inner?.type === "content_block_start" &&
@@ -343,14 +375,17 @@ async function handleStream(req, res, url) {
     // Only carry segments when the turn actually raised a question; plain turns
     // render from `result` (matches store.mjs), so we don't change their display.
     const hadQuestions = segments.some((x) => x.type !== "text");
+    const compacted = isCompaction();
     const node = addNode(workspace, {
       sessionId: final.session_id,
       parentId,
       prompt,
-      result: streamed || final.result || "",
-      finalResult: finalBlock || final.result || "",
-      segments: hadQuestions ? segments : undefined,
+      result: compacted ? compactSummary : streamed || final.result || "",
+      finalResult: compacted ? compactSummary : finalBlock || final.result || "",
+      segments: compacted || !hadQuestions ? undefined : segments,
       usage: lastUsage,
+      kind: compacted ? "compact" : undefined,
+      compact: compacted ? compact : null,
     });
     // Persist the true fork link so the tree survives compaction, which would
     // otherwise erase the uuid prefix store.mjs uses to reconstruct lineage.
@@ -367,14 +402,20 @@ async function handleStream(req, res, url) {
     // A turn stopped before it even emitted a session id has nothing to keep.
     if (ac.signal.aborted && sessionId) {
       const hadQuestions = segments.some((x) => x.type !== "text");
+      // A compaction stopped after the summary already landed is still a real
+      // compaction — keep it as one rather than as a blank turn. Stopped before
+      // that, `done` is false and it persists as the ordinary partial it is.
+      const done = isCompaction() && !!compactSummary;
       const node = addNode(workspace, {
         sessionId,
         parentId,
         prompt,
-        result: streamed,
-        finalResult: finalBlock || streamed,
-        segments: hadQuestions ? segments : undefined,
+        result: done ? compactSummary : streamed,
+        finalResult: done ? compactSummary : finalBlock || streamed,
+        segments: done || !hadQuestions ? undefined : segments,
         usage: lastUsage,
+        kind: done ? "compact" : undefined,
+        compact: done ? compact : null,
       });
       if (parentId) recordLink(workspace, sessionId, parentId);
       send("node", node);

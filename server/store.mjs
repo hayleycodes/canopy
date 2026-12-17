@@ -68,6 +68,44 @@ function textOf(message) {
   return "";
 }
 
+// The CLI writes its own slash-command plumbing into the transcript as ordinary
+// "user" messages — the echoed command, its stdout, and the caveat banner that
+// precedes a replayed one. None of them is the human's prompt, so a node must
+// never take its label from one (a compacted fork would otherwise be titled
+// "<command-name>/compact</command-name>"). Only `<local-command-caveat>` carries
+// isMeta from the CLI; the other two look like real turns.
+const LOCAL_COMMAND = /^\s*<(command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat)\b/;
+
+// Normalise a compact_boundary's metadata, which the CLI spells camelCase on disk
+// (`compactMetadata.preTokens`) and snake_case in the stream (`compact_metadata.
+// pre_tokens`). `trigger` is "manual" for /compact, "auto" when the window filled.
+export function compactInfo(meta) {
+  if (!meta) return null;
+  return {
+    trigger: meta.trigger || "manual",
+    preTokens: meta.preTokens ?? meta.pre_tokens ?? 0,
+    postTokens: meta.postTokens ?? meta.post_tokens ?? 0,
+    dropped: meta.cumulativeDroppedTokens ?? meta.cumulative_dropped_tokens ?? 0,
+  };
+}
+
+// The CLI wraps a compaction summary in framing written for the model, not for a
+// reader: a preamble claiming the conversation "ran out of context" (untrue when
+// you asked for the compaction yourself) and a trailing block telling the model
+// where the transcript is and to resume without acknowledging the summary.
+// Canopy shows this text to a human and says "Compacted" on the card already, so
+// keep the summary and drop the scaffolding.
+//
+// Both markers are matched leniently and independently: the CLI's wording shifts
+// between versions, and anything not recognised is simply left alone.
+const SUMMARY_HEAD = /^This session is being continued[\s\S]*?\n\s*Summary:\s*\n/;
+const SUMMARY_TAIL = /\n(?:If you need specific details from before compaction|Continue the conversation from where it left off)[\s\S]*$/;
+
+export function summaryBody(text) {
+  if (!text) return "";
+  return text.replace(SUMMARY_HEAD, "").replace(SUMMARY_TAIL, "").trim();
+}
+
 // A tool_result's content, which may be a string or an array of blocks.
 function toolResultText(block) {
   const c = block?.content;
@@ -141,6 +179,11 @@ function parseSession(path, id) {
   let title = null;
   let firstTs = null;
   let lastTs = null;
+  // Set when this session was compacted — the CLI writes a `compact_boundary`
+  // system record, then replays the whole summary as one synthetic user message
+  // flagged isCompactSummary. The turn emits NO assistant text, so a compacted
+  // fork has to take its body from that summary or it lands as a blank card.
+  let compact = null;
   for (const line of readFileSync(path, "utf8").split("\n")) {
     if (!line.trim()) continue;
     let d;
@@ -154,10 +197,19 @@ function parseSession(path, id) {
       if (!lastTs || d.timestamp > lastTs) lastTs = d.timestamp;
     }
     if (d.type === "ai-title" && d.aiTitle) title = d.aiTitle;
+    if (d.type === "system" && d.subtype === "compact_boundary" && !d.isSidechain) {
+      compact = compactInfo(d.compactMetadata);
+    }
     if ((d.type === "user" || d.type === "assistant") && d.uuid && !d.isSidechain) {
       // isMeta marks harness-injected "user" turns (e.g. a Skill's loaded
-      // SKILL.md) — never the human's prompt.
-      const msg = { uuid: d.uuid, role: d.type, text: textOf(d.message), usage: d.message?.usage || null, isMeta: !!d.isMeta };
+      // SKILL.md) — never the human's prompt. Slash-command plumbing (the echoed
+      // command and its stdout) is the same kind of noise but isn't flagged, so
+      // fold it in here rather than letting it be mistaken for a human turn.
+      const text = textOf(d.message);
+      const msg = { uuid: d.uuid, role: d.type, text, usage: d.message?.usage || null, isMeta: !!d.isMeta || LOCAL_COMMAND.test(text) };
+      // The compaction summary, replayed into the forked session as a synthetic
+      // user turn. It's the only record of what the compacted history said.
+      if (d.isCompactSummary) msg.isCompactSummary = true;
       msgs.push(msg);
       const content = d.message?.content;
       if (Array.isArray(content)) {
@@ -196,7 +248,7 @@ function parseSession(path, id) {
       }
     }
   }
-  return { id, msgs, uuids: msgs.map((m) => m.uuid), title, firstTs, lastTs };
+  return { id, msgs, uuids: msgs.map((m) => m.uuid), title, firstTs, lastTs, compact };
 }
 
 // Reparsing every transcript on each /api/graph call (which fires after every
@@ -396,6 +448,31 @@ export function loadWorkspaceGraph(workspace, limit = 5, links = new Map(), pinn
     // so the resolved Q&A reads inline instead of tacked onto the end. Only set
     // when the turn raised a question; plain turns keep rendering from `result`.
     const segments = tail.some((m) => m.questions?.length || m.redirects?.length) ? buildSegments(tail) : undefined;
+    // A compacted fork: this node's own turn IS the compaction. It has no
+    // assistant text at all, so take its body from the replayed summary and show
+    // it as a compact card (prompt/label above would otherwise be the summary's
+    // "This session is being continued…" preamble, over an empty reply).
+    //
+    // The empty-reply check is load-bearing, not just a guard: auto-compaction
+    // fires mid-turn when the window fills, and that turn still goes on to answer
+    // normally. Such a session has a boundary and a summary too, but it's an
+    // ordinary turn and has to keep its own prompt and reply.
+    const summaryMsg = s.compact && !reply.trim() ? tail.find((m) => m.isCompactSummary) : null;
+    if (summaryMsg) {
+      const body = summaryBody(summaryMsg.text);
+      return {
+        id: s.id,
+        parentId: s.parentId,
+        order: i,
+        kind: "compact",
+        compact: s.compact,
+        prompt: "/compact",
+        label: "Compacted",
+        result: body,
+        finalResult: body,
+        tokens: { context: s.compact.postTokens, output: 0 },
+      };
+    }
     return {
       id: s.id,
       parentId: s.parentId,

@@ -48,14 +48,19 @@ function tokensFromUsage(u) {
   return { context, output: u.output_tokens || 0 };
 }
 
-export function addNode(workspace, { sessionId, parentId = null, prompt, result, finalResult = "", segments = undefined, usage = null }) {
+export function addNode(workspace, { sessionId, parentId = null, prompt, result, finalResult = "", segments = undefined, usage = null, kind = undefined, compact = null }) {
   const g = forWorkspace(workspace);
   const node = {
     id: sessionId,
     parentId,
     order: g.seq++,
     prompt,
-    label: labelFor(prompt),
+    // A compacted turn isn't a prompt-and-answer, so it gets a fixed label and
+    // carries its before/after token counts for the card (see store.mjs, which
+    // rebuilds the same node from the transcript on reload).
+    kind,
+    compact,
+    label: kind === "compact" ? "Compacted" : labelFor(prompt),
     result: result ?? "",
     // Just the turn's final assistant block. `result` joins every block (narration,
     // scratchpad, answer) for display, but a review's findings live only in the
@@ -66,7 +71,7 @@ export function addNode(workspace, { sessionId, parentId = null, prompt, result,
     // store.mjs), so the resolved Q&A shows inline before the .jsonl flushes to
     // disk. Undefined for plain turns, which render from `result`.
     segments,
-    tokens: tokensFromUsage(usage),
+    tokens: compact ? { context: compact.postTokens, output: 0 } : tokensFromUsage(usage),
   };
   g.nodes.set(sessionId, node);
   // Evict oldest-inserted entries once over the cap (Map keeps insertion order).
