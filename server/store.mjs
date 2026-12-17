@@ -11,7 +11,7 @@
 
 import { readdirSync, readFileSync, existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, basename } from "node:path";
 import { labelFor } from "./graph.mjs";
 
 const PROJECTS = join(homedir(), ".claude", "projects");
@@ -39,12 +39,37 @@ function projectDir(workspace) {
   return null;
 }
 
+// Every project dir that can hold this workspace's sessions.
+//
+// The CLI files a transcript under the project dir for the session's CURRENT
+// cwd — and MOVES it when that cwd changes. So a turn that cd's into a git
+// worktree (`<repo>/.claude/worktrees/<branch>`) has its transcript relocated
+// out of this workspace's dir into the worktree's. The session then vanishes
+// from the tree mid-conversation, and the next fork — whose recorded parent is
+// now missing — lands as a second root replaying the whole copied history.
+//
+// A worktree under the repo encodes as this workspace's own dir name plus a
+// suffix, so scan those siblings too. Their sessions only count as ours when
+// their FIRST cwd is this workspace (i.e. they started here and wandered off);
+// one genuinely started inside the worktree belongs to that workspace instead.
+function projectDirs(workspace) {
+  const primary = projectDir(workspace);
+  if (!primary) return [];
+  const dirs = [{ dir: primary, requireCwd: false }];
+  const prefix = basename(primary) + "-";
+  try {
+    for (const name of readdirSync(PROJECTS)) {
+      if (name.startsWith(prefix)) dirs.push({ dir: join(PROJECTS, name), requireCwd: true });
+    }
+  } catch {}
+  return dirs;
+}
+
 // Does a session (by id) exist on disk for this workspace? Used to validate a
 // fork parent that may live only on disk (e.g. started in VS Code, or from
 // before this server started) and was never in the in-memory graph.
 export function sessionExists(workspace, id) {
-  const dir = projectDir(workspace);
-  return !!dir && existsSync(join(dir, `${id}.jsonl`));
+  return projectDirs(workspace).some(({ dir }) => existsSync(join(dir, `${id}.jsonl`)));
 }
 
 function firstCwd(path) {
@@ -177,6 +202,9 @@ function parseSession(path, id) {
   // Every tool_use's name by id, so a redirected deny can say which tool it stopped.
   const toolNames = new Map();
   let title = null;
+  // Where the session STARTED, which is what decides whose workspace it belongs
+  // to once the CLI has relocated it into a worktree's project dir.
+  let cwd = null;
   let firstTs = null;
   let lastTs = null;
   // Set when this session was compacted — the CLI writes a `compact_boundary`
@@ -192,6 +220,7 @@ function parseSession(path, id) {
     } catch {
       continue;
     }
+    if (!cwd && d.cwd) cwd = d.cwd;
     if (d.timestamp) {
       if (!firstTs) firstTs = d.timestamp;
       if (!lastTs || d.timestamp > lastTs) lastTs = d.timestamp;
@@ -248,7 +277,7 @@ function parseSession(path, id) {
       }
     }
   }
-  return { id, msgs, uuids: msgs.map((m) => m.uuid), title, firstTs, lastTs, compact };
+  return { id, msgs, uuids: msgs.map((m) => m.uuid), title, cwd, firstTs, lastTs, compact };
 }
 
 // Reparsing every transcript on each /api/graph call (which fires after every
@@ -271,15 +300,16 @@ function parseSessionCached(path, id) {
   return session;
 }
 
-function dirSignature(dir, limit) {
-  const parts = readdirSync(dir)
-    .filter((f) => f.endsWith(".jsonl"))
-    .map((f) => {
+function dirSignature(dirs, limit) {
+  const parts = [];
+  for (const { dir } of dirs) {
+    for (const f of readdirSync(dir)) {
+      if (!f.endsWith(".jsonl")) continue;
       const st = statSync(join(dir, f));
-      return `${f}:${st.size}:${st.mtimeMs}`;
-    })
-    .sort();
-  return `${dir}|${limit}|${parts.join(",")}`;
+      parts.push(`${dir}/${f}:${st.size}:${st.mtimeMs}`);
+    }
+  }
+  return `${limit}|${parts.sort().join(",")}`;
 }
 
 // Reconstruct the workspace's forest as { nodes, edges }, matching the shape the
@@ -287,8 +317,8 @@ function dirSignature(dir, limit) {
 // most recently active trees (a busy day can create dozens; older ones are still
 // on disk and resumable, just not drawn).
 export function loadWorkspaceGraph(workspace, limit = 5, links = new Map(), pinned = new Set(), archived = new Set()) {
-  const dir = projectDir(workspace);
-  if (!dir) return { nodes: [], edges: [] };
+  const dirs = projectDirs(workspace);
+  if (!dirs.length) return { nodes: [], edges: [] };
 
   let sig = null;
   try {
@@ -300,17 +330,22 @@ export function loadWorkspaceGraph(workspace, limit = 5, links = new Map(), pinn
     const pinsSig = [...pinned].sort().join(",");
     // Archives change which trees are drawn too, so they're part of the identity.
     const archSig = [...archived].sort().join(",");
-    sig = `${dirSignature(dir, limit)}|links:${linksSig}|pins:${pinsSig}|arch:${archSig}`;
+    sig = `${dirSignature(dirs, limit)}|links:${linksSig}|pins:${pinsSig}|arch:${archSig}`;
     if (graphCache && graphCache.key === sig) return graphCache.result;
   } catch {}
 
   let sessions = [];
-  for (const f of readdirSync(dir)) {
-    if (!f.endsWith(".jsonl")) continue;
-    try {
-      const s = parseSessionCached(join(dir, f), f.slice(0, -6));
-      if (s.msgs.length) sessions.push(s);
-    } catch {}
+  for (const { dir, requireCwd } of dirs) {
+    for (const f of readdirSync(dir)) {
+      if (!f.endsWith(".jsonl")) continue;
+      try {
+        const s = parseSessionCached(join(dir, f), f.slice(0, -6));
+        if (!s.msgs.length) continue;
+        // A worktree dir's sessions are only this workspace's when they started here.
+        if (requireCwd && s.cwd !== workspace) continue;
+        sessions.push(s);
+      } catch {}
+    }
   }
 
   // Parent = the other session whose full uuid list is the longest strict
