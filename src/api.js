@@ -61,7 +61,7 @@ export async function resetGraph(workspace) {
 // onError(msg), onSession(sessionId) once the CLI stamps this turn's session id.
 // Returns a function that aborts the turn — safe to call before the stream has
 // even opened.
-export function runTurn({ prompt, parentId = null, mode = "default", images = [], workspace }, { onToken, onNode, onError, onPermission, onStart, onSession }) {
+export function runTurn({ prompt, parentId = null, mode = "default", images = [], workspace }, { onToken, onNode, onError, onPermission, onStart, onSession, onStatus }) {
   let es = null;
   let aborted = false;
 
@@ -91,6 +91,9 @@ export function runTurn({ prompt, parentId = null, mode = "default", images = []
     es.addEventListener("token", (e) => onToken?.(JSON.parse(e.data).text));
     es.addEventListener("session", (e) => onSession?.(JSON.parse(e.data).sessionId));
     es.addEventListener("permission", (e) => onPermission?.(JSON.parse(e.data)));
+    // Out-of-band progress for a turn that streams no text — right now only
+    // compaction, which runs for tens of seconds in silence.
+    es.addEventListener("status", (e) => onStatus?.(JSON.parse(e.data).status));
     es.addEventListener("node", (e) => {
       onNode?.(JSON.parse(e.data));
       es.close();

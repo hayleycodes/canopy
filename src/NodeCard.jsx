@@ -14,7 +14,7 @@ function fmtTokens(n) {
 // requests surface here as Allow/Deny. The ⑂ button branches a new child off
 // this node — do it on a node that already has children to split the tree.
 export default function NodeCard({ data, selected }) {
-  const { id, label, result, streaming, stopping, perms = [], canFork, onFork, onAnswer, kind, highlighted, ready, errorPaste, tokens, finding, canSplit, split, onSplit, canSpinUp, spinCount, onSpinUp, canMerge, mergeCount, onMerge, isMerge, rootId, pinned, pending, onTogglePin, onToggleArchive, collapsed, canCollapse, onToggleCollapse, count } = data;
+  const { id, label, result, streaming, stopping, perms = [], canFork, onFork, onAnswer, kind, highlighted, ready, errorPaste, tokens, finding, canSplit, split, onSplit, canSpinUp, spinCount, onSpinUp, canMerge, mergeCount, onMerge, isMerge, rootId, pinned, pending, onTogglePin, onToggleArchive, collapsed, canCollapse, onToggleCollapse, count, canCompact, onCompact, compact } = data;
 
   // The file chip on a finding card copies its path on click (see below). A brief
   // "copied" flip gives feedback without stealing the click from the card.
@@ -93,6 +93,35 @@ export default function NodeCard({ data, selected }) {
     );
   }
 
+  // A compaction: the turns above it were replaced by a summary, and everything
+  // forked below it continues with that summary standing in for the history. The
+  // card stays deliberately small — the summary itself reads in the inspector.
+  if (kind === "compact") {
+    const saved = compact ? compact.preTokens - compact.postTokens : 0;
+    return (
+      <div
+        className={`compactCard${selected ? " selected" : ""}`}
+        title={
+          compact
+            ? `Context compacted: ${compact.preTokens.toLocaleString()} → ${compact.postTokens.toLocaleString()} tokens` +
+              `\nFreed ${saved.toLocaleString()} tokens of history, replaced by a summary` +
+              `\nThis branch only — other branches keep the full thread`
+            : "Context compacted into a summary"
+        }
+      >
+        <Handle type="target" position={Position.Top} />
+        <span className="compactIco">⌃</span>
+        <span className="compactText">Compacted</span>
+        {compact && (
+          <span className="compactTok">
+            {fmtTokens(compact.preTokens)} → {fmtTokens(compact.postTokens)}
+          </span>
+        )}
+        <Handle type="source" position={Position.Bottom} />
+      </div>
+    );
+  }
+
   // A finding pulled out of a review reply into its own node: it holds the
   // finding's explanation, and selecting it opens the finding in the inspector,
   // where a reply forks the review into a real conversation to work on it.
@@ -161,7 +190,7 @@ export default function NodeCard({ data, selected }) {
         )}
       </div>
 
-      {(canSplit || canSpinUp || canMerge || canFork || canCollapse || collapsed) && (
+      {(canSplit || canSpinUp || canMerge || canCompact || canFork || canCollapse || collapsed) && (
         <div className="nodeTools nodrag">
           {canSpinUp && (
             <button
@@ -185,6 +214,18 @@ export default function NodeCard({ data, selected }) {
               }}
             >
               ⤚ merge {mergeCount}
+            </button>
+          )}
+          {canCompact && (
+            <button
+              className="compactBtn"
+              title={"Compact this branch — summarise the thread so far and carry on from the summary, freeing the context window.\nThe turns it covers fold away on the canvas. Other branches keep the full thread."}
+              onClick={(e) => {
+                e.stopPropagation();
+                onCompact(id);
+              }}
+            >
+              ⌃ compact
             </button>
           )}
           {canSplit && (

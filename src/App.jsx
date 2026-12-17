@@ -11,7 +11,7 @@ import PermPrompt, { ResolvedQuestions, ResolvedRedirect } from "./PermPrompt.js
 import Markdown from "./Markdown.jsx";
 import { AttachButton, Thumbnails, filesToImages, MAX_IMAGES } from "./Attach.jsx";
 import { layoutTree } from "./layout.js";
-import { collapseChains } from "./collapse.js";
+import { collapseChains, foldAbove } from "./collapse.js";
 import { parseErrorPaste } from "./errorPaste.js";
 import { findingItems, looksLikeReview, fanoutItems } from "./findings.js";
 import { answerPermission, fetchConfig, fetchGraph, getWorkspace, openWorkspace, resetGraph, runTurn, setArchive, setArchiveMany, setPin, setTurnAuto, stopTurn as stopTurnApi } from "./api.js";
@@ -465,6 +465,9 @@ export default function App() {
   // the rfNodes memo that wires this button).
   const mergeRef = useRef(null);
   const handleMerge = useCallback((id) => mergeRef.current?.(id), []);
+  // And for compact, which runs a turn and so is also defined below startTurn.
+  const compactRef = useRef(null);
+  const handleCompact = useCallback((id) => compactRef.current?.(id), []);
 
   // Replies that *propose* fanning work out into parallel branches ("I'll have
   // subagents dig into (1)… (2)… (3)…"). For each such node, the parsed items — one
@@ -950,6 +953,11 @@ export default function App() {
           leaves.every((b) => !b.streaming) &&
           !leaves.some((leaf) => (realKids.get(leaf.id) || []).some(isMerge)),
         mergeCount: branches.length,
+        // Compact this branch. Offered on a leaf of a thread long enough that
+        // folding it actually saves something (foldAbove returns null otherwise),
+        // and never on a compact node — compacting a summary of a summary is
+        // just noise. Leaves only, so the button sits where the work is.
+        canCompact: !n.streaming && !n.kind && !branches.length && !!foldAbove(allNodes, n.id),
       });
     }
     return { map, isMerge, branchesOf, byId, leafOf, mergeFan };
@@ -1122,6 +1130,11 @@ export default function App() {
         canMerge: acts?.canMerge ?? false,
         mergeCount: acts?.mergeCount ?? 0,
         onMerge: handleMerge,
+        // Compact: fold this branch's history away and replace it with a summary.
+        canCompact: acts?.canCompact ?? false,
+        onCompact: handleCompact,
+        // Set on a compact node — the before/after token counts for its card.
+        compact: n.compact,
         // This node is itself a merge — the convergence of a fan of branches.
         isMerge: isMerge(n),
         // Detect a pasted stack trace so the card can headline the error instead
@@ -1175,7 +1188,7 @@ export default function App() {
       }
     }
     return { rfNodes, rfEdges };
-  }, [view, collapsedIds, toggleFold, treeFolded, toggleTreeFold, layout, nodeActions, selectedId, inViewId, onAnswer, forkFrom, toggleSplit, togglePin, toggleArchive, handleSpinUp, handleMerge, dims, readyIds]);
+  }, [view, collapsedIds, toggleFold, treeFolded, toggleTreeFold, layout, nodeActions, selectedId, inViewId, onAnswer, forkFrom, toggleSplit, togglePin, toggleArchive, handleSpinUp, handleMerge, handleCompact, dims, readyIds]);
 
   // Camera: frame the canvas once, on the initial load, via ReactFlow's own
   // `fitView` prop — and then never move it automatically again. Every automatic
@@ -1271,6 +1284,9 @@ export default function App() {
       // the rest surface via the ready-badge/toast path as they land).
       if (opts.select !== false) setSelectedId(tempId);
 
+      // The CLI emits its "compacting" status more than once per compaction; the
+      // note below is a one-off, so only the first fires it.
+      let saidCompacting = false;
       const abort = runTurn(
         { prompt: text, parentId, mode: turnMode, images, workspace },
         {
@@ -1283,6 +1299,13 @@ export default function App() {
           onSession: (sessionId) => patchPending(tempId, (p) => ({ ...p, sessionId })),
           // Buffered and flushed once per frame (see pushToken/flushTokens).
           onToken: (t) => pushToken(tempId, t),
+          // /compact streams nothing for ~40s, so say what it's doing. Transient:
+          // the real node that lands replaces this text with the summary.
+          onStatus: (status) => {
+            if (status !== "compacting" || saidCompacting) return;
+            saidCompacting = true;
+            pushToken(tempId, "Compacting…");
+          },
           onPermission: (req) =>
             patchPending(tempId, (p) => ({ ...p, perms: [...p.perms, req] })),
           onNode: async (node) => {
@@ -1406,6 +1429,32 @@ export default function App() {
   useEffect(() => {
     mergeRef.current = mergeBranches;
   }, [mergeBranches]);
+
+  // Compact a branch: fork a turn off `id` that runs the CLI's own /compact, so
+  // everything above is replaced by a summary and the work carries on from there
+  // with a near-empty context window. The turn streams no text — it lands as a
+  // `kind: "compact"` node holding the summary (see server/index.mjs).
+  //
+  // Because Canopy forks every turn, this compacts THIS BRANCH only: siblings
+  // hanging off an ancestor keep the full history. The matching fold then hides
+  // the turns the summary now stands for, so the canvas says the same thing the
+  // context window does.
+  const compactBranch = useCallback(
+    (id) => {
+      // Fold straight away rather than on landing: the run is made of nodes that
+      // already exist, and the canvas collapsing as the turn starts is the whole
+      // point of the button. The anchor keeps the branch's first turn on screen.
+      const fold = foldAbove(allNodes, id);
+      if (fold) {
+        setCollapsedIds((prev) => new Map(prev).set(fold.anchorId, new Set(fold.ids)));
+      }
+      startTurn(id, "/compact");
+    },
+    [allNodes, startTurn]
+  );
+  useEffect(() => {
+    compactRef.current = compactBranch;
+  }, [compactBranch]);
 
   // Bottom composer: seed a root (nothing selected) or continue the selected node.
   const submit = useCallback(
@@ -1731,7 +1780,29 @@ export default function App() {
               </div>
             )}
             {thread.map((n) =>
-              n.kind === "finding" ? (
+              n.kind === "compact" ? (
+                // A compaction: everything above it in this branch was replaced
+                // by this summary, which is what later turns here actually see.
+                // Shown as its own block rather than a "/compact" prompt bubble.
+                <div
+                  key={n.id}
+                  ref={n.id === selected.id ? currentRef : null}
+                  data-node-id={n.id}
+                  className={`exchange compacted${n.id === selected.id ? " current" : ""}`}
+                >
+                  <div className="compactTag">
+                    ⌃ COMPACTED
+                    {n.compact && (
+                      <span className="compactTagTok">
+                        {n.compact.preTokens.toLocaleString()} → {n.compact.postTokens.toLocaleString()} tokens
+                      </span>
+                    )}
+                  </div>
+                  <div className="msg assistant">
+                    <Markdown>{n.result || ""}</Markdown>
+                  </div>
+                </div>
+              ) : n.kind === "finding" ? (
                 // A finding pulled out of the review — its explanation, not a
                 // prompt/reply pair. Reply below to fork the review and work on it.
                 <div

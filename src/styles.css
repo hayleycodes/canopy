@@ -1651,3 +1651,75 @@ button.ghost.on {
   font-size: 12px;
   padding: 4px 10px;
 }
+
+/* A compaction: the branch's history above it was replaced by a summary. Shaped
+   like the folded-chain card (small, dashed — it stands for turns you can't see)
+   but solid-bordered and selectable, because unlike a chain card it IS a real
+   node: it holds the summary, and replies fork from it. */
+.compactCard {
+  width: 220px;
+  background: var(--card-solid);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 6px 12px;
+  font-size: 11px;
+  cursor: pointer;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.compactCard:hover,
+.compactCard.selected {
+  border-color: var(--accent);
+}
+.compactIco {
+  color: var(--accent);
+  font-weight: 700;
+}
+.compactText {
+  font-weight: 700;
+}
+.compactTok {
+  margin-left: auto;
+  opacity: 0.6;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+/* Starts a real turn like merge does, so it carries the same accent outline
+   rather than the ghost styling of the view-only fold/split controls. */
+.compactBtn {
+  background: transparent;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  padding: 1px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.compactBtn:hover {
+  background: var(--accent);
+  color: #fff;
+}
+
+/* The compaction block in the inspector's conversation flow — the summary that
+   now stands in for everything above it in this branch. */
+.compactTag {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--accent);
+}
+.compactTagTok {
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
